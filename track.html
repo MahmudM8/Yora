@@ -82,14 +82,17 @@
 <script>
   const SUPABASE_URL      = 'https://fdwkdgqhnjyfupyevtkp.supabase.co';
   const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZkd2tkZ3Fobmp5ZnVweWV2dGtwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2NjE2NjQsImV4cCI6MjA5NjIzNzY2NH0.g6ahJ2AfBbCtkeBKSOtfl0zzxUku5oE-zmp6AyiFaro';
-  // Set to true once the Paystack payment function is deployed
-  const PAYMENTS_READY = false;
+  // Turn off (false) to disable the Pay now button
+  const PAYMENTS_READY = true;
 
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
   const money = n => '₦' + Number(n || 0).toLocaleString();
 
   let current = null, timer = null;
+  // true when the customer has just come back from Paystack
+  const returning = new URLSearchParams(location.search).has('reference') || new URLSearchParams(location.search).has('trxref');
+  const loadedAt = Date.now();
 
   function savedPhoneFor(num) {
     try {
@@ -164,6 +167,8 @@
       h += '<div class="notice bad"><b>This order was cancelled.</b>' + (o.status_note ? '<br>Reason: ' + esc(o.status_note) : '') + '</div>';
     } else if (o.status === 'expired') {
       h += '<div class="notice bad"><b>This order expired</b> because payment was not completed in time. You are welcome to place a new order.</div>';
+    } else if (o.status === 'awaiting_payment' && returning && Date.now() - loadedAt < 90000) {
+      h += '<div class="notice pay"><b>Confirming your payment…</b><br>This usually takes a few seconds. Please keep this page open.</div>';
     } else if (o.status === 'awaiting_payment') {
       const dl = o.payment_deadline ? new Date(o.payment_deadline) : null;
       h += '<div class="notice pay"><b>Good news: the restaurant confirmed your order!</b><br>' +
@@ -172,6 +177,8 @@
            (PAYMENTS_READY ? 'Pay now' : 'Online payment is being set up') + '</button></div></div>';
     } else if (o.status === 'pending') {
       h += '<div class="notice pay">We are checking with <b>' + esc(o.business_name) + '</b> that everything on your order is available. You will be able to pay as soon as it is confirmed.</div>';
+    } else if (o.status === 'paid') {
+      h += '<div class="notice ok"><b>Payment received. Thank you!</b> The restaurant is now getting your order ready.</div>';
     } else if (o.status === 'delivered') {
       h += '<div class="notice ok"><b>Enjoy your order!</b> Thank you for using Yora.</div>';
     }
@@ -198,9 +205,25 @@
     box.innerHTML = h;
   }
 
-  function payNow() {
-    // Wired up with the Paystack step
-    alert('Online payment is not available yet.');
+  async function payNow() {
+    const btn = document.getElementById('payBtn');
+    if (!current) return;
+    btn.disabled = true; btn.textContent = 'Opening secure payment…';
+    try {
+      const { data, error } = await sb.functions.invoke('paystack-init', {
+        body: { order_number: current.num, phone: current.phone, origin: location.origin }
+      });
+      if (error) {
+        let msg = '';
+        try { const j = await error.context.json(); msg = j.error; } catch (e) {}
+        throw new Error(msg || 'Could not start payment. Please try again.');
+      }
+      if (!data || !data.authorization_url) throw new Error((data && data.error) || 'Could not start payment. Please try again.');
+      window.location.href = data.authorization_url;
+    } catch (e) {
+      alert(e.message || 'Could not start payment. Please try again.');
+      btn.disabled = false; btn.textContent = 'Pay now';
+    }
   }
 
   function again() {
@@ -218,7 +241,7 @@
         const o = await fetchOrder(current.num, current.phone);
         if (o) show(o);
       } catch (e) {}
-    }, 15000);
+    }, returning ? 4000 : 15000);
   }
 
   // Auto-open when the page is opened with ?o=ORDERNUMBER and this device placed it
