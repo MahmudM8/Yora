@@ -1,5 +1,3 @@
-
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -206,6 +204,18 @@
   .btn-whatsapp { width: 100%; padding: 15px; background: #25D366; color: white; border: none; border-radius: 14px; font-family: var(--font-body); font-size: 15px; font-weight: 700; cursor: pointer; transition: all 0.25s; display: flex; align-items: center; justify-content: center; gap: 10px; }
   .btn-whatsapp:hover { background: #1EB358; transform: translateY(-1px); box-shadow: 0 6px 20px rgba(37,211,102,0.35); }
   .btn-whatsapp:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+  .btn-whatsapp.online { background: var(--saffron); }
+  .btn-whatsapp.online:hover { background: var(--saffron-dark); box-shadow: 0 6px 20px rgba(232,131,10,0.35); }
+  .btn-whatsapp.online .wa-icon { display: none; }
+  .done-overlay { position: fixed; inset: 0; background: rgba(26,18,8,0.6); z-index: 100001; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .done-card { background: #fff; border-radius: 20px; max-width: 400px; width: 100%; padding: 28px 24px; text-align: center; }
+  .done-icon { font-size: 44px; margin-bottom: 8px; }
+  .done-title { font-family: var(--font-display); font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+  .done-text { font-size: 14px; color: var(--mid); line-height: 1.55; margin-bottom: 18px; }
+  .done-num { display: inline-block; background: var(--saffron-light); color: var(--saffron-dark); font-weight: 700; padding: 6px 14px; border-radius: 50px; margin-bottom: 14px; letter-spacing: 0.5px; }
+  .done-btn { display: block; width: 100%; padding: 13px; border-radius: 12px; border: none; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; text-decoration: none; margin-top: 8px; }
+  .done-btn.primary { background: var(--saffron); color: #fff; }
+  .done-btn.ghost { background: transparent; border: 1.5px solid var(--border); color: var(--mid); }
   .wa-icon { width: 20px; height: 20px; flex-shrink: 0; }
 
   /* FLOAT CART BAR */
@@ -420,6 +430,8 @@
   const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZkd2tkZ3Fobmp5ZnVweWV2dGtwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2NjE2NjQsImV4cCI6MjA5NjIzNzY2NH0.g6ahJ2AfBbCtkeBKSOtfl0zzxUku5oE-zmp6AyiFaro';
 
   let SERVICE_FEE = 200;
+  // true = the order is placed on the website (no WhatsApp). false = the old WhatsApp flow.
+  const ONLINE_CHECKOUT = true;
   let sb, restaurant = null, currentUser = null;
   let cart = {};
   let orderMode = 'delivery'; // 'delivery' | 'pickup' | 'reserve'
@@ -592,7 +604,10 @@
 
     const btnText = document.getElementById('whatsappBtnText');
     const btn     = document.getElementById('whatsappBtn');
-    const labels = { delivery:'Send delivery order via WhatsApp', pickup:'Send pickup order via WhatsApp', reserve:'Confirm reservation via WhatsApp' };
+    const labels = ONLINE_CHECKOUT
+      ? { delivery:'Place delivery order', pickup:'Place pickup order', reserve:'Place reservation' }
+      : { delivery:'Send delivery order via WhatsApp', pickup:'Send pickup order via WhatsApp', reserve:'Confirm reservation via WhatsApp' };
+    btn.classList.toggle('online', ONLINE_CHECKOUT);
     btnText.textContent = labels[orderMode];
     btn.classList.remove('signin');
   }
@@ -600,7 +615,7 @@
   function openCart()  { document.getElementById('cartDrawer').classList.add('open'); document.getElementById('cartOverlay').classList.add('open'); document.body.style.overflow='hidden'; }
   function closeCart() { document.getElementById('cartDrawer').classList.remove('open'); document.getElementById('cartOverlay').classList.remove('open'); document.body.style.overflow=''; }
 
-  function placeOrder() {
+  async function placeOrder() {
 
     const phone   = document.getElementById('customerPhone').value.trim();
     const notes   = document.getElementById('specialInstructions').value.trim();
@@ -636,7 +651,12 @@
     const userName = currentUser?.user_metadata?.full_name || 'Customer';
     const modeLabels = { delivery:'🛵 DELIVERY ORDER', pickup:'🏃 PICKUP ORDER', reserve:'📅 TABLE RESERVATION + PRE-ORDER' };
 
-    let msg = '*' + modeLabels[orderMode] + ' — Yora*\n\n';
+    if (ONLINE_CHECKOUT) {
+      await submitOnlineOrder({ phone, notes, address, reserveDate, reserveTime, recipientName, recipientPhone });
+      return;
+    }
+
+    let msg = '*' + modeLabels[orderMode] + ' — Yora*\\n\\n';
     msg += '*Restaurant:* ' + restaurant.name + '\n';
     msg += '*Customer:* ' + userName + '\n';
     msg += '*Phone:* ' + phone + '\n';
@@ -937,6 +957,68 @@
     updateCartUI();
   }
 
+  // ── ONLINE CHECKOUT (no WhatsApp) ──
+  async function submitOnlineOrder(d) {
+    const btn = document.getElementById('whatsappBtn');
+    const btnText = document.getElementById('whatsappBtnText');
+    const prev = btnText.textContent;
+    btn.disabled = true;
+    btnText.textContent = 'Placing your order…';
+
+    const payload = {
+      business_id: restaurant.id,
+      business_name: restaurant.name,
+      category: 'restaurant',
+      items: Object.values(cart).map(({product,qty}) => ({ id: product.id, name: product.name, qty, price: product.price })),
+      total: cartTotal(),
+      address: orderMode === 'delivery' ? d.address : (orderMode === 'reserve' ? d.reserveDate + ' ' + d.reserveTime : 'pickup'),
+      notes: (orderRef ? 'REF:' + orderRef + ' | ' : '') + d.notes,
+      customer_name: currentUser?.user_metadata?.full_name || null,
+      customer_phone: d.phone,
+      order_type: orderMode === 'reserve' ? 'reservation' : orderMode,
+      zone_id: (orderMode === 'delivery' && selectedZoneId) ? selectedZoneId : null,
+      delivery_fee: orderMode === 'delivery' ? deliveryFee() : 0,
+      service_fee: SERVICE_FEE,
+      recipient_name: d.recipientName || null,
+      recipient_phone: d.recipientPhone || null,
+      dest_latitude: (orderMode === 'delivery' && destCoords) ? destCoords.lat : null,
+      dest_longitude: (orderMode === 'delivery' && destCoords) ? destCoords.lng : null,
+      latitude: (orderMode === 'delivery' && userCoords) ? userCoords.lat : null,
+      longitude: (orderMode === 'delivery' && userCoords) ? userCoords.lng : null
+    };
+
+    const { data, error } = await sb.rpc('place_order', { p: payload });
+    if (error || !data || !data.order_number) {
+      btn.disabled = false;
+      btnText.textContent = prev;
+      alert(error && error.message ? error.message : 'Something went wrong. Please try again.');
+      return;
+    }
+    try {
+      const list = JSON.parse(localStorage.getItem('yora_orders') || '[]');
+      list.unshift({ n: data.order_number, p: d.phone });
+      localStorage.setItem('yora_orders', JSON.stringify(list.slice(0, 10)));
+    } catch (e) {}
+    showOrderPlaced(data.order_number);
+  }
+
+  function showOrderPlaced(num) {
+    closeCart();
+    const o = document.createElement('div');
+    o.className = 'done-overlay';
+    o.innerHTML =
+      '<div class="done-card">' +
+        '<div class="done-icon">✅</div>' +
+        '<div class="done-title">Order placed!</div>' +
+        '<div class="done-num">' + num + '</div>' +
+        '<div class="done-text">We have sent your order to <b>' + restaurant.name.replace(/</g, '&lt;') + '</b> and are confirming that everything is available. ' +
+        'Once it is confirmed you will be able to pay, so please keep your order number and check the progress page.</div>' +
+        '<a class="done-btn primary" href="track.html?o=' + encodeURIComponent(num) + '">Track my order</a>' +
+        '<button class="done-btn ghost" onclick="location.reload()">Done</button>' +
+      '</div>';
+    document.body.appendChild(o);
+  }
+
   function useMyLocation() {
     const btn = document.getElementById('locBtn');
     if (!navigator.geolocation) { btn.textContent = 'Location is not available on this device'; return; }
@@ -1001,7 +1083,7 @@
       '<span class="rest-tag '+(biz.is_open?'open':'closed')+'">'+(biz.is_open?'● Open now':'● Closed')+'</span>',
       biz.address?'<span class="rest-tag">📍 '+biz.address+'</span>':'',
       biz.rating?'<span class="rest-tag">★ '+biz.rating+'</span>':'',
-      '<span class="rest-tag">💬 WhatsApp orders</span>',
+      '<span class="rest-tag">' + (ONLINE_CHECKOUT ? '🛵 Order online' : '💬 WhatsApp orders') + '</span>',
       biz.reservations_enabled?'<span class="rest-tag reserve">📅 Reservations available</span>':'',
     ];
     document.getElementById('headerMeta').innerHTML = metaTags.filter(Boolean).join('');
