@@ -90,8 +90,9 @@
   const money = n => '₦' + Number(n || 0).toLocaleString();
 
   let current = null, timer = null;
-  // true when the customer has just come back from Paystack
-  const returning = new URLSearchParams(location.search).has('reference') || new URLSearchParams(location.search).has('trxref');
+  // true when the customer has just come back from the payment page
+  const _qs = new URLSearchParams(location.search);
+  const returning = ['paymentReference', 'transactionReference', 'reference', 'trxref'].some(k => _qs.has(k));
   const loadedAt = Date.now();
 
   function savedPhoneFor(num) {
@@ -138,11 +139,16 @@
   }
 
   function stepsFor(o) {
+    if (o.order_type === 'dispatch') return ['Request placed', 'Price confirmed', 'Payment received', 'Rider assigned', 'Picked up', 'On the way', 'Delivered'];
     return o.order_type === 'delivery'
       ? ['Order placed', 'Confirmed by restaurant', 'Payment received', 'Being prepared', 'Ready for pickup', 'On the way', 'Delivered']
       : ['Order placed', 'Confirmed by restaurant', 'Payment received', 'Being prepared', 'Ready', o.order_type === 'pickup' ? 'Collected' : 'Completed'];
   }
   function stepIndex(o) {
+    if (o.order_type === 'dispatch') {
+      const dm = { pending: 0, awaiting_payment: 1, payment_processing: 1, paid: 2, rider_assigned: 3, picked_up: 4, out_for_delivery: 5, delivered: 6 };
+      return dm[o.status] != null ? dm[o.status] : 0;
+    }
     const delivery = o.order_type === 'delivery';
     const map = { pending: 0, awaiting_payment: 1, payment_processing: 1, paid: 2, preparing: 3, ready_for_pickup: 4,
                   rider_assigned: 4, picked_up: 5, out_for_delivery: 5, delivered: delivery ? 6 : 5 };
@@ -193,8 +199,9 @@
     }
 
     h += '<div class="card">' +
-      items.map(i => '<div class="row"><span>' + esc(i.qty) + ' × ' + esc(i.name) + '</span><span>' + money((Number(i.price) || 0) * (Number(i.qty) || 0)) + '</span></div>').join('') +
-      '<div class="row"><span>Items</span><span>' + money(itemsSub) + '</span></div>' +
+      items.map(i => '<div class="row"><span>' + esc(i.qty) + ' × ' + esc(i.name) + '</span><span>' + ((Number(i.price) || 0) > 0 ? money((Number(i.price) || 0) * (Number(i.qty) || 0)) : '') + '</span></div>').join('') +
+      (o.order_type === 'dispatch' ? '' : '<div class="row"><span>Items</span><span>' + money(itemsSub) + '</span></div>') +
+      (o.order_type === 'dispatch' ? '<div class="row"><span>Courier price</span><span>' + (Number(o.delivery_fee) > 0 ? money(o.delivery_fee) : 'To be confirmed') + '</span></div>' : '') +
       (o.order_type === 'delivery' ? '<div class="row"><span>Delivery' + (o.zone ? ' (' + esc(o.zone) + ')' : '') + '</span><span>' + money(o.delivery_fee) + '</span></div>' : '') +
       '<div class="row"><span>Service fee</span><span>' + money(o.service_fee) + '</span></div>' +
       '<div class="row total"><span>Total</span><span>' + money(o.total) + '</span></div>' +
@@ -210,7 +217,7 @@
     if (!current) return;
     btn.disabled = true; btn.textContent = 'Opening secure payment…';
     try {
-      const { data, error } = await sb.functions.invoke('paystack-init', {
+      const { data, error } = await sb.functions.invoke('monnify-init', {
         body: { order_number: current.num, phone: current.phone, origin: location.origin }
       });
       if (error) {
