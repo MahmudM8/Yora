@@ -621,9 +621,17 @@
     allProducts = prodData || [];
   }
 
+  // Search data is only downloaded when someone actually uses the search box
+  let searchDataPromise = null;
+  function ensureSearchData() {
+    if (!searchDataPromise) searchDataPromise = loadSearchData().catch(e => { searchDataPromise = null; throw e; });
+    return searchDataPromise;
+  }
+
   // ── ENHANCED SEARCH WITH AUTOCOMPLETE ──
   const searchInput = document.getElementById('searchInput');
   const searchResults = document.getElementById('searchResults');
+  searchInput.addEventListener('focus', () => { ensureSearchData().catch(() => {}); }, { once: true });
 
   searchInput.addEventListener('input', function(e) {
     const query = this.value.trim().toLowerCase();
@@ -635,7 +643,8 @@
       return;
     }
 
-    searchTimeout = setTimeout(() => {
+    searchTimeout = setTimeout(async () => {
+      try { await ensureSearchData(); } catch (e) { return; }
       performSearch(query);
     }, 200);
   });
@@ -776,9 +785,10 @@
   }
 
   // ── SEARCH BUTTON ──
-  document.getElementById('searchBtn')?.addEventListener('click', function() {
+  document.getElementById('searchBtn')?.addEventListener('click', async function() {
     const query = document.getElementById('searchInput').value.trim();
     if (query) {
+      try { await ensureSearchData(); } catch (e) {}
       // Check if it matches a business exactly
       const matched = allBusinesses.find(b => b.name.toLowerCase() === query.toLowerCase());
       if (matched) {
@@ -800,19 +810,21 @@
 
   // ── SEARCH TAGS ──
   document.querySelectorAll('.search-tag').forEach(tag => {
-    tag.addEventListener('click', function() {
+    tag.addEventListener('click', async function() {
       const query = this.dataset.query || this.textContent.replace(/^.{2}/, '').trim();
       document.getElementById('searchInput').value = query;
       document.getElementById('searchInput').focus();
+      try { await ensureSearchData(); } catch (e) { return; }
       performSearch(query);
     });
   });
 
   // ── KEYBOARD NAVIGATION ──
-  searchInput.addEventListener('keydown', function(e) {
+  searchInput.addEventListener('keydown', async function(e) {
     if (e.key === 'Enter') {
       const query = this.value.trim();
       if (query) {
+        try { await ensureSearchData(); } catch (e2) {}
         // Check for exact business match
         const matched = allBusinesses.find(b => b.name.toLowerCase() === query.toLowerCase());
         if (matched) {
@@ -944,6 +956,7 @@
   });
 
   // ── TODAY ON YORA: daily shuffled picks from restaurants, stores and pharmacies ──
+  // Fetches only a handful of products once per device per day (cached in localStorage).
   function todayEsc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
@@ -964,55 +977,78 @@
     };
   }
 
-  function renderTodaySlider() {
-    const section = document.getElementById('todaySection');
-    const track   = document.getElementById('todayTrack');
-    if (!section || !track || !allProducts.length) return;
-
-    const pageLink = { restaurant: 'restaurant.html', pharmacy: 'pharmacy.html', store: 'store.html' };
-    const chips    = { restaurant: ['Restaurant', ''], pharmacy: ['Pharmacy', 'green'], store: ['Store', 'purple'] };
-    const approved = new Set(allBusinesses.map(b => String(b.id)));
-
-    const valid = allProducts.filter(p => p.businesses && pageLink[p.businesses.category] && approved.has(String(p.business_id)));
-    const withImg = valid.filter(p => p.image_url);
-    const pool = withImg.length >= 6 ? withImg : valid;      // prefer photos, but never show an empty slider
-    if (!pool.length) return;
-
-    const rand = seededRandom(new Date().toLocaleDateString('en-CA'));
+  async function fetchTodayPicks(today) {
+    const rand = seededRandom(today);
     const shuffle = arr => {
       const a = arr.slice();
       for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
       return a;
     };
-
-    // Mix categories, and show at most 2 items per business
-    const byCat = {};
-    pool.forEach(p => { (byCat[p.businesses.category] = byCat[p.businesses.category] || []).push(p); });
-    const lists = Object.keys(byCat).sort().map(c => shuffle(byCat[c]));
-    const perBiz = {}, picks = [];
-    let progressed = true;
-    while (picks.length < 10 && progressed) {
-      progressed = false;
-      for (const list of lists) {
-        while (list.length) {
-          const p = list.shift();
-          const k = String(p.business_id);
-          if ((perBiz[k] || 0) >= 2) continue;
-          perBiz[k] = (perBiz[k] || 0) + 1;
-          picks.push(p);
-          progressed = true;
-          break;
-        }
-        if (picks.length >= 10) break;
+    const roundRobin = (lists, max) => {
+      const out = [];
+      while (out.length < max && lists.some(l => l.length)) {
+        for (const l of lists) { if (l.length && out.length < max) out.push(l.shift()); }
       }
+      return out;
+    };
+
+    // 1) the (few) approved businesses
+    const { data: biz } = await sb.from('businesses').select('id, name, category')
+      .eq('is_approved', true).in('category', ['restaurant', 'pharmacy', 'store']);
+    if (!biz || !biz.length) return [];
+
+    // 2) today's businesses: mixed categories, shuffled daily, at most 10
+    const byCat = {};
+    biz.forEach(b => { (byCat[b.category] = byCat[b.category] || []).push(b); });
+    const chosen = roundRobin(Object.keys(byCat).sort().map(c => shuffle(byCat[c])), 10);
+
+    // 3) a few products from each (prefer ones with photos; fall back to any)
+    const fetchFor = (b, needImage) => {
+      let q = sb.from('products').select('id, name, price, emoji, image_url')
+        .eq('business_id', b.id).eq('is_available', true);
+      if (needImage) q = q.not('image_url', 'is', null);
+      return q.limit(10).then(r => ({ b, rows: r.data || [] }));
+    };
+    let results = await Promise.all(chosen.map(b => fetchFor(b, true)));
+    if (results.reduce((s, r) => s + r.rows.length, 0) < 4) results = await Promise.all(chosen.map(b => fetchFor(b, false)));
+
+    // 4) at most 2 items per business, categories interleaved, 10 items in total
+    const perCat = {};
+    results.forEach(r => {
+      shuffle(r.rows).slice(0, 2).forEach(p => {
+        (perCat[r.b.category] = perCat[r.b.category] || []).push({
+          id: p.id, name: p.name, price: p.price, emoji: p.emoji, image_url: p.image_url,
+          business_id: r.b.id, business_name: r.b.name, category: r.b.category
+        });
+      });
+    });
+    return roundRobin(Object.keys(perCat).sort().map(c => shuffle(perCat[c])), 10);
+  }
+
+  async function renderTodaySlider() {
+    const section = document.getElementById('todaySection');
+    const track   = document.getElementById('todayTrack');
+    if (!section || !track) return;
+
+    const today = new Date().toLocaleDateString('en-CA');
+    let picks = null;
+    try {
+      const c = JSON.parse(localStorage.getItem('yora_today') || 'null');
+      if (c && c.date === today && Array.isArray(c.picks) && c.picks.length) picks = c.picks;
+    } catch (e) {}
+    if (!picks) {
+      picks = await fetchTodayPicks(today);
+      if (picks.length) { try { localStorage.setItem('yora_today', JSON.stringify({ date: today, picks })); } catch (e) {} }
     }
     if (!picks.length) return;
 
+    const pageLink = { restaurant: 'restaurant.html', pharmacy: 'pharmacy.html', store: 'store.html' };
+    const chips    = { restaurant: ['Restaurant', ''], pharmacy: ['Pharmacy', 'green'], store: ['Store', 'purple'] };
+
     track.innerHTML = picks.map(p => {
-      const cat   = p.businesses.category;
-      const chip  = chips[cat];
+      const chip  = chips[p.category] || chips.restaurant;
       const price = Number(p.price) > 0 ? '₦' + Number(p.price).toLocaleString() : '';
-      return '<a class="today-card" href="' + pageLink[cat] + '?id=' + encodeURIComponent(p.business_id) + '">' +
+      return '<a class="today-card" href="' + (pageLink[p.category] || 'restaurants.html') + '?id=' + encodeURIComponent(p.business_id) + '">' +
         '<div class="today-img">' +
           '<span class="today-emoji">' + todayEsc(p.emoji || '🍽️') + '</span>' +
           (p.image_url ? '<img src="' + todayEsc(p.image_url) + '" alt="' + todayEsc(p.name) + '" loading="lazy" decoding="async" onerror="this.remove()">' : '') +
@@ -1020,7 +1056,7 @@
         '</div>' +
         '<div class="today-info">' +
           '<div class="today-name">' + todayEsc(p.name) + '</div>' +
-          '<div class="today-biz">from ' + todayEsc(p.businesses.name) + '</div>' +
+          '<div class="today-biz">from ' + todayEsc(p.business_name) + '</div>' +
           (price ? '<div class="today-price">' + price + '</div>' : '') +
         '</div></a>';
     }).join('');
@@ -1039,7 +1075,8 @@
     document.getElementById('todayNext').onclick = () => slide(1);
 
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      let paused = false, timer = setInterval(() => { if (!paused && !document.hidden) slide(1); }, 4000);
+      let paused = false;
+      setInterval(() => { if (!paused && !document.hidden) slide(1); }, 4000);
       ['mouseenter', 'touchstart', 'focusin'].forEach(ev => track.addEventListener(ev, () => { paused = true; }, { passive: true }));
       ['mouseleave', 'touchend', 'focusout'].forEach(ev => track.addEventListener(ev, () => { setTimeout(() => { paused = false; }, 3000); }, { passive: true }));
     }
@@ -1049,8 +1086,7 @@
   window.addEventListener('DOMContentLoaded', async () => {
     sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     await checkAuth();
-    await loadSearchData();
-    try { renderTodaySlider(); } catch (e) { console.error('Today slider failed:', e); }
+    renderTodaySlider().catch(e => console.error('Today slider failed:', e));
     await loadBusinesses();
   });
 </script>
