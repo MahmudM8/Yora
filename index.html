@@ -295,6 +295,25 @@
 
   /* ANIMATIONS */
   @keyframes fadeUp { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: translateY(0); } }
+  .today-sub { font-size: 14px; color: var(--mid); margin-top: 8px; max-width: 520px; line-height: 1.5; }
+  .today-nav { display: flex; gap: 8px; }
+  .today-arrow { width: 42px; height: 42px; border-radius: 50%; border: 1.5px solid rgba(26,18,8,0.12); background: var(--white); color: var(--dark); font-size: 22px; line-height: 1; cursor: pointer; transition: all 0.2s; }
+  .today-arrow:hover { background: var(--saffron); border-color: var(--saffron); color: #fff; }
+  .today-track { display: flex; gap: 18px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; -webkit-overflow-scrolling: touch; padding: 4px 2px 18px; scrollbar-width: none; }
+  .today-track::-webkit-scrollbar { display: none; }
+  .today-card { flex: 0 0 clamp(210px, 24vw, 260px); scroll-snap-align: start; background: var(--white); border-radius: var(--card-radius); overflow: hidden; text-decoration: none; color: inherit; display: block; box-shadow: 0 2px 16px rgba(26,18,8,0.07); transition: transform 0.3s, box-shadow 0.3s; }
+  .today-card:hover { transform: translateY(-4px); box-shadow: 0 12px 32px rgba(26,18,8,0.12); }
+  .today-img { position: relative; aspect-ratio: 4 / 3; background: var(--saffron-light); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .today-emoji { font-size: 56px; }
+  .today-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .today-chip { position: absolute; left: 10px; top: 10px; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 50px; background: rgba(255,255,255,0.93); color: var(--saffron-dark); }
+  .today-chip.green { color: var(--green); }
+  .today-chip.purple { color: var(--purple); }
+  .today-info { padding: 14px 16px 16px; }
+  .today-name { font-weight: 700; font-size: 15px; color: var(--dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .today-biz { font-size: 12.5px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .today-price { font-family: var(--font-display); font-weight: 700; color: var(--saffron-dark); margin-top: 8px; font-size: 16px; }
+  @media (max-width: 600px) { .today-nav { display: none; } }
   .reveal { opacity: 0; transform: translateY(30px); transition: opacity 0.6s ease, transform 0.6s ease; }
   .reveal.visible { opacity: 1; transform: translateY(0); }
   .toast-message { position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%); background: #1A6B3C; color: white; padding: 12px 24px; border-radius: 50px; font-size: 14px; font-weight: 500; z-index: 2000; animation: fadeIn 0.3s ease; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
@@ -344,7 +363,7 @@
     <p class="hero-sub">Order from local restaurants, pharmacies, stores, and dispatch services — all in one place. Send your order directly via WhatsApp.</p>
     <div class="hero-actions">
       <a href="#" class="btn-primary" id="browseBtnHero" onclick="handleBrowseClick(event)">
-        ORDER NOW
+        Browse businesses
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
       </a>
       <a href="signup.html" class="btn-secondary">Create account</a>
@@ -399,6 +418,21 @@
     <span class="search-tag" data-query="grilled chicken">🍗 Grilled Chicken</span>
     <span class="search-tag" data-query="drinks">🥤 Drinks</span>
   </div>
+</section>
+
+<!-- TODAY ON YORA -->
+<section class="section" id="todaySection" style="display:none;padding-top:56px;padding-bottom:8px;">
+  <div class="section-header">
+    <div>
+      <h2 class="section-title">Today on <em>Yora</em></h2>
+      <p class="today-sub">Fresh picks from restaurants, stores and pharmacies around Yola. A new selection every day.</p>
+    </div>
+    <div class="today-nav">
+      <button class="today-arrow" id="todayPrev" aria-label="Previous">‹</button>
+      <button class="today-arrow" id="todayNext" aria-label="Next">›</button>
+    </div>
+  </div>
+  <div class="today-track" id="todayTrack"></div>
 </section>
 
 <!-- CATEGORIES -->
@@ -909,11 +943,114 @@
     }
   });
 
+  // ── TODAY ON YORA: daily shuffled picks from restaurants, stores and pharmacies ──
+  function todayEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  // Same shuffle for everyone on the same day, different tomorrow
+  function seededRandom(seedStr) {
+    let h = 1779033703 ^ seedStr.length;
+    for (let i = 0; i < seedStr.length; i++) {
+      h = Math.imul(h ^ seedStr.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    let a = h >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function renderTodaySlider() {
+    const section = document.getElementById('todaySection');
+    const track   = document.getElementById('todayTrack');
+    if (!section || !track || !allProducts.length) return;
+
+    const pageLink = { restaurant: 'restaurant.html', pharmacy: 'pharmacy.html', store: 'store.html' };
+    const chips    = { restaurant: ['Restaurant', ''], pharmacy: ['Pharmacy', 'green'], store: ['Store', 'purple'] };
+    const approved = new Set(allBusinesses.map(b => String(b.id)));
+
+    const valid = allProducts.filter(p => p.businesses && pageLink[p.businesses.category] && approved.has(String(p.business_id)));
+    const withImg = valid.filter(p => p.image_url);
+    const pool = withImg.length >= 6 ? withImg : valid;      // prefer photos, but never show an empty slider
+    if (!pool.length) return;
+
+    const rand = seededRandom(new Date().toLocaleDateString('en-CA'));
+    const shuffle = arr => {
+      const a = arr.slice();
+      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+      return a;
+    };
+
+    // Mix categories, and show at most 2 items per business
+    const byCat = {};
+    pool.forEach(p => { (byCat[p.businesses.category] = byCat[p.businesses.category] || []).push(p); });
+    const lists = Object.keys(byCat).sort().map(c => shuffle(byCat[c]));
+    const perBiz = {}, picks = [];
+    let progressed = true;
+    while (picks.length < 10 && progressed) {
+      progressed = false;
+      for (const list of lists) {
+        while (list.length) {
+          const p = list.shift();
+          const k = String(p.business_id);
+          if ((perBiz[k] || 0) >= 2) continue;
+          perBiz[k] = (perBiz[k] || 0) + 1;
+          picks.push(p);
+          progressed = true;
+          break;
+        }
+        if (picks.length >= 10) break;
+      }
+    }
+    if (!picks.length) return;
+
+    track.innerHTML = picks.map(p => {
+      const cat   = p.businesses.category;
+      const chip  = chips[cat];
+      const price = Number(p.price) > 0 ? '₦' + Number(p.price).toLocaleString() : '';
+      return '<a class="today-card" href="' + pageLink[cat] + '?id=' + encodeURIComponent(p.business_id) + '">' +
+        '<div class="today-img">' +
+          '<span class="today-emoji">' + todayEsc(p.emoji || '🍽️') + '</span>' +
+          (p.image_url ? '<img src="' + todayEsc(p.image_url) + '" alt="' + todayEsc(p.name) + '" loading="lazy" decoding="async" onerror="this.remove()">' : '') +
+          '<span class="today-chip ' + chip[1] + '">' + chip[0] + '</span>' +
+        '</div>' +
+        '<div class="today-info">' +
+          '<div class="today-name">' + todayEsc(p.name) + '</div>' +
+          '<div class="today-biz">from ' + todayEsc(p.businesses.name) + '</div>' +
+          (price ? '<div class="today-price">' + price + '</div>' : '') +
+        '</div></a>';
+    }).join('');
+
+    section.style.display = 'block';
+
+    // Sliding: arrows + gentle autoplay (pauses on touch/hover, off for reduced-motion users)
+    const step = () => (track.firstElementChild ? track.firstElementChild.offsetWidth : 240) + 18;
+    const slide = dir => {
+      const max = track.scrollWidth - track.clientWidth;
+      if (dir > 0 && track.scrollLeft >= max - 4) track.scrollTo({ left: 0 });
+      else if (dir < 0 && track.scrollLeft <= 4) track.scrollTo({ left: max });
+      else track.scrollBy({ left: dir * step() });
+    };
+    document.getElementById('todayPrev').onclick = () => slide(-1);
+    document.getElementById('todayNext').onclick = () => slide(1);
+
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      let paused = false, timer = setInterval(() => { if (!paused && !document.hidden) slide(1); }, 4000);
+      ['mouseenter', 'touchstart', 'focusin'].forEach(ev => track.addEventListener(ev, () => { paused = true; }, { passive: true }));
+      ['mouseleave', 'touchend', 'focusout'].forEach(ev => track.addEventListener(ev, () => { setTimeout(() => { paused = false; }, 3000); }, { passive: true }));
+    }
+  }
+
   // ── INIT ──
   window.addEventListener('DOMContentLoaded', async () => {
     sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     await checkAuth();
     await loadSearchData();
+    try { renderTodaySlider(); } catch (e) { console.error('Today slider failed:', e); }
     await loadBusinesses();
   });
 </script>
