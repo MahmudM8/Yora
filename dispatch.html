@@ -83,6 +83,18 @@
   }
   .btn-submit:hover { background: #1EB358; transform: translateY(-1px); box-shadow: 0 6px 20px rgba(37,211,102,0.35); }
   .btn-submit .wa-icon { width: 20px; height: 20px; flex-shrink: 0; }
+  .btn-submit.online { background: var(--saffron); }
+  .btn-submit.online:hover { background: var(--saffron-dark); box-shadow: 0 6px 20px rgba(232,131,10,0.35); }
+  .btn-submit.online .wa-icon { display: none; }
+  .done-overlay { position: fixed; inset: 0; background: rgba(26,18,8,0.6); z-index: 100001; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .done-card { background: #fff; border-radius: 20px; max-width: 400px; width: 100%; padding: 28px 24px; text-align: center; }
+  .done-icon { font-size: 44px; margin-bottom: 8px; }
+  .done-title { font-family: var(--font-display); font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+  .done-text { font-size: 14px; color: var(--mid); line-height: 1.55; margin-bottom: 18px; }
+  .done-num { display: inline-block; background: var(--saffron-light); color: var(--saffron-dark); font-weight: 700; padding: 6px 14px; border-radius: 50px; margin-bottom: 14px; letter-spacing: 0.5px; }
+  .done-btn { display: block; width: 100%; padding: 13px; border-radius: 12px; border: none; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; text-decoration: none; margin-top: 8px; }
+  .done-btn.primary { background: var(--saffron); color: #fff; }
+  .done-btn.ghost { background: transparent; border: 1.5px solid var(--border); color: var(--mid); }
 
   /* SUMMARY CARD */
   .summary-card { background: var(--white); border-radius: 20px; padding: 28px; border: 1px solid var(--border); position: sticky; top: 84px; }
@@ -246,6 +258,8 @@
   const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZkd2tkZ3Fobmp5ZnVweWV2dGtwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2NjE2NjQsImV4cCI6MjA5NjIzNzY2NH0.g6ahJ2AfBbCtkeBKSOtfl0zzxUku5oE-zmp6AyiFaro';
 
   const SERVICE_FEE = 200;
+  // true = the request is placed on the website (no WhatsApp). false = the old WhatsApp flow.
+  let ONLINE_CHECKOUT = false;   // set per business from the admin switch (online payment vs WhatsApp)
   let sb, company = null, currentUser = null;
 
   // Live summary update
@@ -283,7 +297,56 @@
     el.classList.remove('error'); return true;
   }
 
-  function submitRequest() {
+  // ── ONLINE REQUEST (no WhatsApp) ──
+  async function submitOnlineRequest(f) {
+    const btn = document.getElementById('submitBtn');
+    const btnText = document.getElementById('submitBtnText');
+    const prev = btnText.textContent;
+    btn.disabled = true;
+    btnText.textContent = 'Sending your request…';
+    const payload = {
+      business_id: company.id,
+      business_name: company.name,
+      category: 'delivery',
+      items: [{ name: f.packageDesc, qty: 1, price: 0 }],
+      total: SERVICE_FEE,
+      address: f.deliveryAddress,
+      notes: 'PICKUP: ' + f.pickupAddress + (f.extraNotes ? ' | NOTES: ' + f.extraNotes : ''),
+      customer_name: f.senderName,
+      customer_phone: f.senderPhone,
+      order_type: 'dispatch',
+      recipient_name: f.receiverName,
+      recipient_phone: f.receiverPhone,
+      delivery_fee: 0,
+      service_fee: SERVICE_FEE
+    };
+    const { data, error } = await sb.rpc('place_order', { p: payload });
+    if (error || !data || !data.order_number) {
+      btn.disabled = false;
+      btnText.textContent = prev;
+      alert(error && error.message ? error.message : 'Something went wrong. Please try again.');
+      return;
+    }
+    try {
+      const list = JSON.parse(localStorage.getItem('yora_orders') || '[]');
+      list.unshift({ n: data.order_number, p: f.senderPhone });
+      localStorage.setItem('yora_orders', JSON.stringify(list.slice(0, 10)));
+    } catch (e) {}
+    const o = document.createElement('div');
+    o.className = 'done-overlay';
+    o.innerHTML =
+      '<div class="done-card">' +
+        '<div class="done-icon">✅</div>' +
+        '<div class="done-title">Request sent!</div>' +
+        '<div class="done-num">' + data.order_number + '</div>' +
+        '<div class="done-text">We have sent your delivery request to <b>' + company.name.replace(/</g, '&lt;') + '</b>. They will confirm the delivery price, and then you can pay online. Keep your request number and check the progress page.</div>' +
+        '<a class="done-btn primary" href="track.html?o=' + encodeURIComponent(data.order_number) + '">Track my request</a>' +
+        '<a class="done-btn ghost" href="delivery.html">Back to delivery services</a>' +
+      '</div>';
+    document.body.appendChild(o);
+  }
+
+  async function submitRequest() {
 
     const fields = ['pickupAddress','senderName','senderPhone','deliveryAddress','receiverName','receiverPhone','packageDesc'];
     const valid  = fields.every(f => validate(f));
@@ -297,6 +360,11 @@
     const receiverPhone   = document.getElementById('receiverPhone').value.trim();
     const packageDesc     = document.getElementById('packageDesc').value.trim();
     const extraNotes      = document.getElementById('extraNotes').value.trim();
+
+    if (ONLINE_CHECKOUT) {
+      await submitOnlineRequest({ pickupAddress, senderName, senderPhone, deliveryAddress, receiverName, receiverPhone, packageDesc, extraNotes });
+      return;
+    }
 
     let msg = '*Delivery Request — Yora*\n\n';
     msg += '*Company:* ' + company.name + '\n\n';
@@ -344,8 +412,15 @@
   function updateBtn() {
     const btn     = document.getElementById('submitBtn');
     const btnText = document.getElementById('submitBtnText');
-    btnText.textContent = 'Send request via WhatsApp';
+    btnText.textContent = ONLINE_CHECKOUT ? 'Send request' : 'Send request via WhatsApp';
     btn.classList.remove('signin');
+    btn.classList.toggle('online', ONLINE_CHECKOUT);
+    if (ONLINE_CHECKOUT) {
+      const sub = document.querySelector('.form-card-sub');
+      if (sub) sub.textContent = 'Fill in the details below. The dispatch company will confirm the delivery price, then you pay online.';
+      const info = document.querySelector('.info-box');
+      if (info) info.innerHTML = "<strong>How pricing works:</strong> The dispatch company confirms a delivery price based on distance. You then pay that price plus Yora's ₦200 platform fee online.";
+    }
   }
 
   async function loadPage() {
@@ -373,6 +448,7 @@
     }
 
     company = biz;
+    ONLINE_CHECKOUT = !!biz.online_payments_enabled;
     document.title = biz.name + ' — Yora';
     document.getElementById('breadcrumbName').textContent     = biz.name;
     const dCoverEmojiEl = document.getElementById('headerCoverEmoji');
