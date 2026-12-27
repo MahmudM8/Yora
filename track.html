@@ -92,7 +92,8 @@
   let current = null, timer = null;
   // true when the customer has just come back from the payment page
   const _qs = new URLSearchParams(location.search);
-  const returning = ['paymentReference', 'transactionReference', 'reference', 'trxref'].some(k => _qs.has(k));
+  const _st = _qs.get('status');
+  const returning = ['tx_ref', 'transaction_id', 'paymentReference', 'transactionReference', 'reference', 'trxref'].some(k => _qs.has(k)) && _st !== 'cancelled' && _st !== 'failed';
   const loadedAt = Date.now();
 
   function savedPhoneFor(num) {
@@ -217,7 +218,7 @@
     if (!current) return;
     btn.disabled = true; btn.textContent = 'Opening secure payment…';
     try {
-      const { data, error } = await sb.functions.invoke('monnify-init', {
+      const { data, error } = await sb.functions.invoke('flutterwave-init', {
         body: { order_number: current.num, phone: current.phone, origin: location.origin }
       });
       if (error) {
