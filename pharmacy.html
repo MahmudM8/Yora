@@ -378,9 +378,10 @@
   function selectedZone() { return deliveryZones.find(z => String(z.id) === String(selectedZoneId)) || null; }
   function deliveryFee()  {
     if (orderMode !== 'delivery') return 0;
-    if (deliveryZones.length) return Number(selectedZone()?.delivery_fee || 0);
+    if (deliveryZones.length) { const z = selectedZone(); return z ? Number(z.delivery_fee) + vendorPickupFee() : 0; }
     return pharmacy?.delivery_fee || 0;
   }
+  function vendorPickupFee() { return Number(pharmacy?.pickup_fee || 0); }
   function cartTotal()    { return cartSubtotal() + SERVICE_FEE + deliveryFee(); }
 
   function addToCart(product) {
@@ -612,7 +613,7 @@
       deliveryZones.forEach(z => {
         if (!Array.isArray(z.boundary) || z.boundary.length < 3) return;
         const poly = L.polygon(z.boundary, { color: '#E8830A', weight: 2, fillOpacity: 0.12 })
-          .bindTooltip(z.name + ' — ₦' + Number(z.delivery_fee).toLocaleString(), { sticky: true })
+          .bindTooltip(z.name + ' — ₦' + (Number(z.delivery_fee) + vendorPickupFee()).toLocaleString(), { sticky: true })
           .addTo(mapObj);
         layers.push(poly);
       });
@@ -626,7 +627,7 @@
         if (z) {
           mapPending = { lat, lng, zone: z };
           info.className = 'map-info';
-          info.innerHTML = '📍 <b>' + z.name + '</b> — delivery fee <b>₦' + Number(z.delivery_fee).toLocaleString() + '</b>';
+          info.innerHTML = '📍 <b>' + z.name + '</b> — delivery fee <b>₦' + (Number(z.delivery_fee) + vendorPickupFee()).toLocaleString() + '</b>';
           btn.disabled = false;
         } else {
           mapPending = null;
