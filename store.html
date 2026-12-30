@@ -346,12 +346,13 @@
   function cartCount()    { return Object.values(cart).reduce((s,v)=>s+v.qty,0); }
   function cartSubtotal() { return Object.values(cart).reduce((s,v)=>s+v.product.price*v.qty,0); }
   function selectedZone() { return deliveryZones.find(z => String(z.id) === String(selectedZoneId)) || null; }
-  function deliveryFee()  { return deliveryZones.length ? Number(selectedZone()?.delivery_fee || 0) : 0; }
+  function vendorPickupFee() { return Number(store?.pickup_fee || 0); }
+  function deliveryFee()  { const z = selectedZone(); return (deliveryZones.length && z) ? Number(z.delivery_fee) + vendorPickupFee() : 0; }
   function deliveryRowHtml() {
     if (!deliveryZones.length) return '';
     const z = selectedZone();
     if (!z) return '<div class="cart-summary-row"><span>Delivery fee<div class="fee-note">Select your delivery area</div></span><span>—</span></div>';
-    return '<div class="cart-summary-row"><span>Delivery fee</span><span>' + (Number(z.delivery_fee) > 0 ? '₦' + Number(z.delivery_fee).toLocaleString() : 'Free') + '</span></div>';
+    return '<div class="cart-summary-row"><span>Delivery fee</span><span>' + (deliveryFee() > 0 ? '₦' + deliveryFee().toLocaleString() : 'Free') + '</span></div>';
   }
   function cartTotal()    { return cartSubtotal() + (cartCount()>0?SERVICE_FEE:0) + (cartCount()>0?deliveryFee():0); }
 
@@ -535,7 +536,7 @@
       deliveryZones.forEach(z => {
         if (!Array.isArray(z.boundary) || z.boundary.length < 3) return;
         const poly = L.polygon(z.boundary, { color: '#E8830A', weight: 2, fillOpacity: 0.12 })
-          .bindTooltip(z.name + ' — ₦' + Number(z.delivery_fee).toLocaleString(), { sticky: true })
+          .bindTooltip(z.name + ' — ₦' + (Number(z.delivery_fee) + vendorPickupFee()).toLocaleString(), { sticky: true })
           .addTo(mapObj);
         layers.push(poly);
       });
@@ -549,7 +550,7 @@
         if (z) {
           mapPending = { lat, lng, zone: z };
           info.className = 'map-info';
-          info.innerHTML = '📍 <b>' + z.name + '</b> — delivery fee <b>₦' + Number(z.delivery_fee).toLocaleString() + '</b>';
+          info.innerHTML = '📍 <b>' + z.name + '</b> — delivery fee <b>₦' + (Number(z.delivery_fee) + vendorPickupFee()).toLocaleString() + '</b>';
           btn.disabled = false;
         } else {
           mapPending = null;
