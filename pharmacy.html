@@ -367,6 +367,7 @@
   // true = the order is placed on the website (no WhatsApp). false = the old WhatsApp flow.
   let ONLINE_CHECKOUT = false;   // set per business from the admin switch (online payment vs WhatsApp)
   let deliveryZones = [], selectedZoneId = '', userCoords = null, destCoords = null;
+  let vendorZoneFees = {};   // this vendor's own delivery price per area (replaces the area price)
   let mapObj = null, mapPin = null, mapPending = null, leafletReady = null;
   let sb, pharmacy = null, currentUser = null;
   let cart = {};
@@ -378,10 +379,10 @@
   function selectedZone() { return deliveryZones.find(z => String(z.id) === String(selectedZoneId)) || null; }
   function deliveryFee()  {
     if (orderMode !== 'delivery') return 0;
-    if (deliveryZones.length) { const z = selectedZone(); return z ? Number(z.delivery_fee) + vendorPickupFee() : 0; }
+    if (deliveryZones.length) { const z = selectedZone(); return z ? zoneFee(z) : 0; }
     return pharmacy?.delivery_fee || 0;
   }
-  function vendorPickupFee() { return Number(pharmacy?.pickup_fee || 0); }
+  function zoneFee(z) { const o = vendorZoneFees[String(z.id)]; return Number(o != null ? o : z.delivery_fee); }
   function cartTotal()    { return cartSubtotal() + SERVICE_FEE + deliveryFee(); }
 
   function addToCart(product) {
@@ -526,6 +527,16 @@
   function closeCart() { document.getElementById('cartDrawer').classList.remove('open'); document.getElementById('cartOverlay').classList.remove('open'); document.body.style.overflow=''; }
 
   // ── PLACE ORDER ──
+  // ── THIS VENDOR'S OWN DELIVERY PRICES (per area) ──
+  async function loadVendorFees() {
+    try {
+      const { data } = await sb.from('vendor_zone_fees').select('zone_id, delivery_fee').eq('business_id', pharmacy.id);
+      vendorZoneFees = {};
+      (data || []).forEach(r => { vendorZoneFees[String(r.zone_id)] = Number(r.delivery_fee); });
+    } catch (e) {}
+    updateCartUI();
+  }
+
   // ── CHECKOUT CONFIG: delivery zones + service fee from Supabase ──
   async function loadCheckoutConfig() {
     try {
@@ -613,7 +624,7 @@
       deliveryZones.forEach(z => {
         if (!Array.isArray(z.boundary) || z.boundary.length < 3) return;
         const poly = L.polygon(z.boundary, { color: '#E8830A', weight: 2, fillOpacity: 0.12 })
-          .bindTooltip(z.name + ' — ₦' + (Number(z.delivery_fee) + vendorPickupFee()).toLocaleString(), { sticky: true })
+          .bindTooltip(z.name + ' — ₦' + zoneFee(z).toLocaleString(), { sticky: true })
           .addTo(mapObj);
         layers.push(poly);
       });
@@ -627,7 +638,7 @@
         if (z) {
           mapPending = { lat, lng, zone: z };
           info.className = 'map-info';
-          info.innerHTML = '📍 <b>' + z.name + '</b> — delivery fee <b>₦' + (Number(z.delivery_fee) + vendorPickupFee()).toLocaleString() + '</b>';
+          info.innerHTML = '📍 <b>' + z.name + '</b> — delivery fee <b>₦' + zoneFee(z).toLocaleString() + '</b>';
           btn.disabled = false;
         } else {
           mapPending = null;
@@ -978,6 +989,7 @@
     // Build mode bar
     buildModeBar(biz);
     await loadCheckoutConfig();
+    await loadVendorFees();
 
     // Products
     const { data: products } = await sb
